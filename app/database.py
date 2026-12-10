@@ -32,6 +32,7 @@ Fix: uvicorn app.main:app --workers 4  (no code change needed)
 """
 
 import logging
+import certifi
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker, DeclarativeBase
 from app.config import settings
@@ -60,8 +61,8 @@ def _build_database_url() -> str:
 def _build_connect_args(url: str) -> dict:
     """Build driver-specific SSL/TLS connection arguments when enabled."""
     if url.startswith("mysql+pymysql://") and (settings.db_ssl or settings.db_ssl_ca):
-        ssl_cfg = {"ca": settings.db_ssl_ca} if settings.db_ssl_ca else {}
-        return {"ssl": ssl_cfg}
+        ca_path = settings.db_ssl_ca or certifi.where()
+        return {"ssl": {"ca": ca_path}}
     return {}
 
 

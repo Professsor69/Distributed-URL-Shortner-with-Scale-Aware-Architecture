@@ -19,6 +19,9 @@ LABEL org.opencontainers.image.description="Distributed URL shortener — FastAP
 
 WORKDIR /app
 
+# Install root CA certificates for TLS connections (TiDB Cloud, Upstash, CloudAMQP, Atlas)
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+
 # Copy installed packages from the builder stage (no pip cache included)
 COPY --from=builder /root/.local /root/.local
 

@@ -192,3 +192,14 @@ class TestConfigAndProxyHelpers:
 
         with patch.object(settings, "trusted_proxy_hops", 1):
             assert get_client_ip(req) == "198.51.100.7"
+
+    def test_build_connect_args_uses_certifi_when_db_ssl_enabled(self):
+        import certifi
+        from app.database import _build_connect_args
+
+        with (
+            patch.object(settings, "db_ssl", True),
+            patch.object(settings, "db_ssl_ca", None),
+        ):
+            args = _build_connect_args("mysql+pymysql://u:p@gateway01.tidbcloud.com:4000/test")
+            assert args == {"ssl": {"ca": certifi.where()}}
