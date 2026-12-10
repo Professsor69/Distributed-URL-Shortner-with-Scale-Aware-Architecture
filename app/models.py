@@ -23,7 +23,7 @@ Schema design notes
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import BigInteger, DateTime, String, Text, func
+from sqlalchemy import BigInteger, DateTime, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -33,7 +33,10 @@ class URL(Base):
     __tablename__ = "urls"
 
     id: Mapped[int] = mapped_column(
-        BigInteger, primary_key=True, autoincrement=True, comment="Source for Base62 encoding"
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+        comment="Source for Base62 encoding",
     )
     short_code: Mapped[Optional[str]] = mapped_column(
         String(10), unique=True, index=True, nullable=True,

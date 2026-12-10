@@ -98,16 +98,21 @@ def get_client_ip(request) -> str:
     Extract the real client IP from a FastAPI Request object.
 
     Respects the X-Forwarded-For header added by reverse proxies (nginx,
-    AWS ALB, Cloudflare). The header is a comma-separated list of IPs; the
-    first entry is always the original client.
+    Render, AWS ALB, Cloudflare). When TRUSTED_PROXY_HOPS > 0, selects the
+    IP appended by that proxy hop from the right to prevent header spoofing;
+    when 0 (default), takes the leftmost entry for multi-proxy compatibility.
 
     Falls back to request.client.host for direct connections (local dev,
     no proxy).
     """
     forwarded_for = request.headers.get("X-Forwarded-For")
     if forwarded_for:
-        # "203.0.113.5, 10.0.0.1, 172.16.0.1" → "203.0.113.5"
-        return forwarded_for.split(",")[0].strip()
+        parts = [part.strip() for part in forwarded_for.split(",") if part.strip()]
+        if parts:
+            hops = settings.trusted_proxy_hops
+            if hops > 0 and len(parts) >= hops:
+                return parts[-hops]
+            return parts[0]
     if request.client:
         return request.client.host
     return "unknown"

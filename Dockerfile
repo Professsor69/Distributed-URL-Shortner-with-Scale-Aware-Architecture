@@ -35,7 +35,6 @@ ENV PYTHONUNBUFFERED=1
 
 EXPOSE 8000
 
-# --workers 4 matches the Phase 5 load-test fix:
-# 4 independent processes → 4 GIL domains → 4 CPU cores utilised.
-# Each worker gets its own SQLAlchemy pool (20 base + 40 overflow = 60 per worker).
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "4"]
+# Bind $PORT when deployed to PaaS (e.g. Render), defaulting to 8000 locally.
+# WEB_CONCURRENCY defaults to 4 for Phase 5 local load-testing; set to 1 on free tiers.
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers ${WEB_CONCURRENCY:-4}"]

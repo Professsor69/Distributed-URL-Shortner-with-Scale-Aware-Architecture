@@ -74,6 +74,7 @@ import json
 import logging
 import signal
 import sys
+import threading
 from datetime import datetime, timezone
 
 import pika
@@ -224,15 +225,16 @@ def main() -> None:
     channel.queue_declare(queue=settings.analytics_queue, durable=True)
     channel.basic_qos(prefetch_count=1)   # one unacked message at a time
 
-    # Graceful shutdown — finish current message before exiting
+    # Graceful shutdown — finish current message before exiting (main thread only)
     def _shutdown(signum, frame):
         logger.info("Signal %s received — shutting down gracefully...", signum)
         channel.stop_consuming()
         connection.close()
         sys.exit(0)
 
-    signal.signal(signal.SIGTERM, _shutdown)
-    signal.signal(signal.SIGINT,  _shutdown)
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGTERM, _shutdown)
+        signal.signal(signal.SIGINT,  _shutdown)
 
     channel.basic_consume(
         queue=settings.analytics_queue,

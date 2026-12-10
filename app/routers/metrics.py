@@ -18,8 +18,10 @@ The latency gap between HITs and MISSes is the core resume metric:
 import statistics
 
 from fastapi import APIRouter
+from fastapi.responses import JSONResponse
 
 from app.cache import get_latency_samples, ping
+from app.database import ping_db
 
 router = APIRouter(prefix="/metrics", tags=["Metrics"])
 
@@ -87,15 +89,24 @@ def get_latency_metrics() -> dict:
 @router.get(
     "/health",
     summary="Infrastructure health check",
-    description="Checks Redis connectivity via PING command.",
+    description="Checks SQL database and Redis connectivity.",
 )
-def redis_health() -> dict:
-    alive = ping()
-    return {
-        "redis": "up" if alive else "down",
-        "status": (
-            "healthy"
-            if alive
-            else "degraded — falling back to MySQL-only mode"
-        ),
-    }
+def health_check() -> JSONResponse:
+    redis_alive = ping()
+    db_alive = ping_db()
+
+    if db_alive and redis_alive:
+        status_text = "healthy"
+    elif db_alive:
+        status_text = "degraded — Redis down, falling back to SQL-only mode"
+    else:
+        status_text = "unhealthy — SQL database unreachable"
+
+    return JSONResponse(
+        status_code=200 if db_alive else 503,
+        content={
+            "status": status_text,
+            "database": "up" if db_alive else "down",
+            "redis": "up" if redis_alive else "down",
+        },
+    )

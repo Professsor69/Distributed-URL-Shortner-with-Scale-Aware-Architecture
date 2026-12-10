@@ -31,25 +31,58 @@ The bottleneck was the GIL (single uvicorn process), not the DB pool.
 Fix: uvicorn app.main:app --workers 4  (no code change needed)
 """
 
-from sqlalchemy import create_engine
+import logging
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker, DeclarativeBase
 from app.config import settings
 
+logger = logging.getLogger(__name__)
 
-DATABASE_URL = (
-    f"mysql+pymysql://{settings.db_user}:{settings.db_password}"
-    f"@{settings.db_host}:{settings.db_port}/{settings.db_name}"
-)
 
-engine = create_engine(
-    DATABASE_URL,
-    pool_pre_ping=True,
-    pool_size=20,         # Phase 5 tuned: up from 10 (see docstring for math)
-    max_overflow=40,      # Phase 5 tuned: up from 20
-    pool_timeout=10,      # fail fast — don't stall requests for 30s
-    pool_recycle=3600,    # recycle after 1h to prevent MySQL idle-disconnect
-    echo=False,           # Set to True to log all SQL statements (debugging only)
-)
+def _build_database_url() -> str:
+    """Resolve DATABASE_URL from env or construct a MySQL+PyMySQL URL."""
+    if settings.database_url:
+        url = settings.database_url.strip()
+        # Normalize common PaaS schemes to explicit SQLAlchemy drivers
+        if url.startswith("postgres://"):
+            return url.replace("postgres://", "postgresql+psycopg://", 1)
+        if url.startswith("postgresql://"):
+            return url.replace("postgresql://", "postgresql+psycopg://", 1)
+        if url.startswith("mysql://"):
+            return url.replace("mysql://", "mysql+pymysql://", 1)
+        return url
+    return (
+        f"mysql+pymysql://{settings.db_user}:{settings.db_password}"
+        f"@{settings.db_host}:{settings.db_port}/{settings.db_name}"
+    )
+
+
+def _build_connect_args(url: str) -> dict:
+    """Build driver-specific SSL/TLS connection arguments when enabled."""
+    if url.startswith("mysql+pymysql://") and (settings.db_ssl or settings.db_ssl_ca):
+        ssl_cfg = {"ca": settings.db_ssl_ca} if settings.db_ssl_ca else {}
+        return {"ssl": ssl_cfg}
+    return {}
+
+
+DATABASE_URL = _build_database_url()
+_CONNECT_ARGS = _build_connect_args(DATABASE_URL)
+
+_engine_kwargs: dict = {
+    "pool_pre_ping": True,
+    "echo": False,
+}
+if not DATABASE_URL.startswith("sqlite"):
+    _engine_kwargs.update(
+        pool_size=settings.db_pool_size,
+        max_overflow=settings.db_max_overflow,
+        pool_timeout=settings.db_pool_timeout,
+        pool_recycle=settings.db_pool_recycle,
+    )
+if _CONNECT_ARGS:
+    _engine_kwargs["connect_args"] = _CONNECT_ARGS
+
+engine = create_engine(DATABASE_URL, **_engine_kwargs)
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
@@ -57,6 +90,17 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 class Base(DeclarativeBase):
     """Shared declarative base for all ORM models."""
     pass
+
+
+def ping_db() -> bool:
+    """Return True if the SQL database responds to a lightweight SELECT 1."""
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        return True
+    except Exception as exc:
+        logger.warning("Database ping failed: %s", exc)
+        return False
 
 
 def get_db():

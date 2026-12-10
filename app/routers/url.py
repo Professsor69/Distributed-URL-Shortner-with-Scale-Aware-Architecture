@@ -33,23 +33,82 @@ The publish is fire-and-forget: any RabbitMQ error is logged and swallowed;
 the redirect always succeeds even if the analytics pipeline is unavailable.
 """
 
+import logging
 import time
 from datetime import datetime, timezone
+from typing import Optional, Union
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 
 from app import cache as url_cache
 from app import publisher as click_publisher
 from app.config import settings
-from app.crud import create_short_url, get_url_by_short_code, increment_click_count
-from app.database import get_db
+from app.crud import (
+    create_short_url,
+    get_url_by_short_code,
+    increment_click_count,
+    to_naive_utc,
+)
+from app.database import SessionLocal, get_db
 from app.dependencies import rate_limit_dependency
 from app.limiter import get_client_ip
 from app.schemas import ShortenRequest, ShortenResponse, URLStatsResponse
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+def _is_expired(expires_at: Optional[Union[datetime, str]]) -> bool:
+    """Return True if expires_at is present and earlier than current UTC time."""
+    if expires_at is None:
+        return False
+    if isinstance(expires_at, str):
+        try:
+            expires_at = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+        except ValueError:
+            return False
+    expiry_utc = to_naive_utc(expires_at)
+    now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+    return expiry_utc is not None and expiry_utc < now_naive
+
+
+def _cache_url_if_active(
+    short_code: str,
+    url_id: int,
+    long_url: str,
+    expires_at: Optional[datetime],
+) -> None:
+    """Populate Redis cache with a TTL capped to the URL's expiry time."""
+    expiry_utc = to_naive_utc(expires_at)
+    ttl = settings.redis_ttl_seconds
+    if expiry_utc is not None:
+        now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+        remaining = int((expiry_utc - now_naive).total_seconds())
+        if remaining <= 0:
+            url_cache.delete_cached_url(short_code)
+            return
+        ttl = max(1, min(ttl, remaining))
+
+    url_cache.set_cached_url(
+        short_code=short_code,
+        url_id=url_id,
+        long_url=long_url,
+        ttl_seconds=ttl,
+        expires_at=expiry_utc,
+    )
+
+
+def _increment_click_count_bg(url_id: int) -> None:
+    """Increment SQL click_count in a background task so redirects don't block."""
+    db = SessionLocal()
+    try:
+        increment_click_count(db, url_id)
+    except Exception as exc:
+        logger.warning("Background click_count increment failed for id=%s: %s", url_id, exc)
+    finally:
+        db.close()
 
 
 # ── POST /shorten ──────────────────────────────────────────────────────────────
@@ -74,13 +133,12 @@ def shorten_url(
     long_url = str(payload.url)
     url_obj, created = create_short_url(db, long_url, payload.expires_at)
 
-    # Phase 2: Eager cache population
-    # The first GET after creation hits Redis (HIT), not MySQL (MISS).
-    url_cache.set_cached_url(
+    # Phase 2: Eager cache population (respecting expires_at if set)
+    _cache_url_if_active(
         short_code=url_obj.short_code,
         url_id=url_obj.id,
         long_url=url_obj.long_url,
-        ttl_seconds=settings.redis_ttl_seconds,
+        expires_at=url_obj.expires_at,
     )
 
     return ShortenResponse(
@@ -136,6 +194,7 @@ def get_stats(
 def redirect_url(
     short_code: str,
     request: Request,          # Phase 4: needed for User-Agent, Referer, IP
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ) -> RedirectResponse:
     # ── Step 1: Redis lookup (cache-aside) ─────────────────────────────────────
@@ -144,11 +203,19 @@ def redirect_url(
     redis_ms = (time.perf_counter() - t_redis) * 1000
 
     if cached:
+        # Enforce expiry even on a cache HIT
+        if _is_expired(cached.get("expires_at")):
+            url_cache.delete_cached_url(short_code)
+            raise HTTPException(
+                status_code=410,
+                detail="This short URL has expired.",
+            )
+
         # ── CACHE HIT ──────────────────────────────────────────────────────────
         # The cached value contains {"id": int, "url": str} — no MySQL SELECT.
-        # We still increment click_count via an atomic SQL UPDATE using the cached ID.
+        # Click counter increment runs in BackgroundTasks so redirect stays fast.
         url_cache.record_latency(hit=True, latency_ms=redis_ms)
-        increment_click_count(db, cached["id"])
+        background_tasks.add_task(_increment_click_count_bg, cached["id"])
 
         # Phase 4: publish click event to RabbitMQ for async MongoDB analytics
         click_publisher.publish_click_event(
@@ -175,26 +242,24 @@ def redirect_url(
             detail=f"Short code '{short_code}' not found.",
         )
 
-    # Expiry check: compare naive datetimes (MySQL stores without timezone info)
-    if url_obj.expires_at is not None:
-        now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
-        if url_obj.expires_at < now_naive:
-            url_cache.delete_cached_url(short_code)  # evict stale entry if present
-            raise HTTPException(
-                status_code=410,
-                detail="This short URL has expired.",
-            )
+    # Expiry check (normalized to UTC)
+    if _is_expired(url_obj.expires_at):
+        url_cache.delete_cached_url(short_code)  # evict stale entry if present
+        raise HTTPException(
+            status_code=410,
+            detail="This short URL has expired.",
+        )
 
     # ── Step 3: Populate cache for the next request (lazy loading) ─────────────
-    url_cache.set_cached_url(
+    _cache_url_if_active(
         short_code=short_code,
         url_id=url_obj.id,
         long_url=url_obj.long_url,
-        ttl_seconds=settings.redis_ttl_seconds,
+        expires_at=url_obj.expires_at,
     )
 
     url_cache.record_latency(hit=False, latency_ms=total_ms)
-    increment_click_count(db, url_obj.id)
+    background_tasks.add_task(_increment_click_count_bg, url_obj.id)
 
     # Phase 4: publish click event to RabbitMQ for async MongoDB analytics
     click_publisher.publish_click_event(

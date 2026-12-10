@@ -29,11 +29,16 @@ $ResultsDir = Join-Path $PSScriptRoot "results"
 # ── Pre-flight checks ──────────────────────────────────────────────────────────
 Write-Host "`n[1/4] Checking prerequisites..." -ForegroundColor Cyan
 
-# Check venv Locust
+# Check venv Locust or fallback to PATH
 $locust = Join-Path (Split-Path $PSScriptRoot -Parent) "venv\Scripts\locust.exe"
 if (-not (Test-Path $locust)) {
-    Write-Error "Locust not found at $locust. Run: pip install locust>=2.31.0"
-    exit 1
+    $cmd = Get-Command locust -ErrorAction SilentlyContinue
+    if ($cmd) {
+        $locust = $cmd.Source
+    } else {
+        Write-Error "Locust not found at $locust or in PATH. Run: pip install locust>=2.31.0"
+        exit 1
+    }
 }
 
 # Check server is reachable

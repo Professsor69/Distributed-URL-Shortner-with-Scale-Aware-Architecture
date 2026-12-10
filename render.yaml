@@ -1,0 +1,43 @@
+# Render Blueprint for deploying the URL Shortener on Render's free tier.
+# Note: Render does not offer free MySQL, RabbitMQ, MongoDB, or Background Workers,
+# and Render Free Postgres expires after 30 days. Pair this Web Service with
+# permanent free external services (e.g. Aiven/TiDB MySQL or Neon Postgres,
+# optional CloudAMQP + MongoDB Atlas).
+
+services:
+  - type: web
+    name: url-shortener-api
+    runtime: docker
+    plan: free
+    healthCheckPath: /metrics/health
+    envVars:
+      - key: WEB_CONCURRENCY
+        value: "1"
+      - key: DB_POOL_SIZE
+        value: "5"
+      - key: DB_MAX_OVERFLOW
+        value: "5"
+      - key: TRUSTED_PROXY_HOPS
+        value: "1"
+      - key: RUN_EMBEDDED_WORKER
+        value: "false"
+      - key: BASE_URL
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: DB_SSL
+        value: "true"
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: url-shortener-redis
+          property: connectionString
+      - key: RABBITMQ_URL
+        sync: false
+      - key: MONGODB_URI
+        sync: false
+
+  - type: keyvalue
+    name: url-shortener-redis
+    plan: free
+    maxmemoryPolicy: allkeys-lru

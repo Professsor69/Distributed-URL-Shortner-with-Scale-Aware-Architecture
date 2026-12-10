@@ -563,10 +563,10 @@
   </div>
 
   <footer>
-    Built with FastAPI + Redis + MySQL + RabbitMQ + MongoDB —
+    Built with FastAPI + Redis + SQL + RabbitMQ + MongoDB —
     <a href="/docs" target="_blank">Swagger UI</a> ·
-    <a href="http://localhost:15672" target="_blank">RabbitMQ UI</a> ·
-    Phase 6 — Distributed URL Shortener
+    <a id="rabbitmq-ui-link" href="http://localhost:15672" target="_blank" style="display:none;">RabbitMQ UI ·</a>
+    Distributed URL Shortener
   </footer>
 
 </div>
@@ -676,11 +676,17 @@
       renderStats(data, code);
       await refreshMetrics();
     } catch (e) {
-      showError('Could not reach the API. Check that the server is running on port 8000.');
+      showError('Could not reach the API. Check that the server is running.');
     } finally {
       btn.disabled = false;
       btn.textContent = 'Look up →';
     }
+  }
+
+  function parseUtcDate(value) {
+    if (!value) return null;
+    const hasTz = /[zZ]|[+-]\d{2}:\d{2}$/.test(value);
+    return new Date(hasTz ? value : value + 'Z');
   }
 
   function renderStats(data, code) {
@@ -689,17 +695,19 @@
     document.getElementById('stat-clicks-sub').textContent =
       data.click_count === 1 ? '1 redirect served' : `${data.click_count} redirects served`;
 
-    const created = data.created_at
-      ? new Date(data.created_at + 'Z').toLocaleDateString('en-GB', { day:'2-digit', month:'short', year:'numeric' })
+    const createdDate = parseUtcDate(data.created_at);
+    const created = createdDate && !isNaN(createdDate)
+      ? createdDate.toLocaleDateString('en-GB', { day:'2-digit', month:'short', year:'numeric' })
       : '—';
     document.getElementById('stat-created').textContent = created;
 
-    const expires = data.expires_at
-      ? `Expires ${new Date(data.expires_at + 'Z').toLocaleDateString('en-GB')}`
+    const expiresDate = parseUtcDate(data.expires_at);
+    const expires = expiresDate && !isNaN(expiresDate)
+      ? `Expires ${expiresDate.toLocaleDateString('en-GB')}`
       : 'No expiry set';
     document.getElementById('stat-expires').textContent = expires;
 
-    const expired = data.expires_at && new Date(data.expires_at + 'Z') < new Date();
+    const expired = expiresDate && !isNaN(expiresDate) && expiresDate < new Date();
     document.getElementById('stat-status').textContent = expired ? 'Expired' : 'Active';
     document.getElementById('stat-status').className   = 'stat-value ' + (expired ? 'warning' : 'success');
     document.getElementById('stat-status-sub').textContent = expired ? '410 Gone' : 'Redirect live';
@@ -832,6 +840,10 @@
 
 
   /* ── Bootstrap ───────────────────────────────────────────────────────────── */
+  if (['localhost', '127.0.0.1'].includes(window.location.hostname)) {
+    const rmqLink = document.getElementById('rabbitmq-ui-link');
+    if (rmqLink) rmqLink.style.display = 'inline';
+  }
   checkHealth();
   refreshMetrics();
   setInterval(checkHealth,     15_000);

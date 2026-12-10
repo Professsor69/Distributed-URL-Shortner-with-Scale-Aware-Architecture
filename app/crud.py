@@ -36,6 +36,15 @@ from app.encoder import encode
 from app.models import URL
 
 
+def to_naive_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    """Normalize an optional datetime (naive or tz-aware) to naive UTC."""
+    if dt is None:
+        return None
+    if dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
 def _hash_url(long_url: str) -> str:
     """Return the SHA-256 hex digest of a URL string."""
     return hashlib.sha256(long_url.encode("utf-8")).hexdigest()
@@ -64,20 +73,30 @@ def create_short_url(
     """
     Create a new short URL, or return the existing one (idempotent).
 
+    If the existing record has expired, refreshes its expires_at so
+    re-shortening an expired URL reactivates it.
+
     Returns:
         (URL object, created: bool)
         created=True  → new record was inserted
         created=False → existing record returned (same long_url seen before)
     """
+    normalized_expiry = to_naive_utc(expires_at)
+
     # --- Idempotency check ---
     existing = get_url_by_hash(db, long_url)
     if existing:
+        now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+        if existing.expires_at is not None and to_naive_utc(existing.expires_at) < now_naive:
+            existing.expires_at = normalized_expiry
+            db.commit()
+            db.refresh(existing)
         return existing, False
 
     url_hash = _hash_url(long_url)
 
     # --- Step 1: INSERT to obtain the auto-increment ID ---
-    url_obj = URL(long_url=long_url, url_hash=url_hash, expires_at=expires_at)
+    url_obj = URL(long_url=long_url, url_hash=url_hash, expires_at=normalized_expiry)
     db.add(url_obj)
     db.flush()  # Sends INSERT to DB; populates url_obj.id (no commit yet)
 

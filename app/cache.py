@@ -33,6 +33,7 @@ Latency metrics
 
 import json
 import logging
+from datetime import datetime
 from typing import Optional
 
 import redis
@@ -57,19 +58,30 @@ def get_client() -> redis.Redis:
     """
     Return the shared Redis client, lazily initialised on first call.
 
+    Supports REDIS_URL (including TLS rediss://) as well as host/port/password.
     Timeouts (both 1s) ensure a Redis outage causes at most 1 second of added
     latency before the fail-open path kicks in, rather than hanging forever.
     """
     global _client
     if _client is None:
-        _client = redis.Redis(
-            host=settings.redis_host,
-            port=settings.redis_port,
-            db=0,
-            decode_responses=True,      # work with str, not raw bytes
-            socket_connect_timeout=1,   # fail fast on connection refused
-            socket_timeout=1,           # don't block a request > 1s
-        )
+        if settings.redis_url:
+            _client = redis.from_url(
+                settings.redis_url,
+                decode_responses=True,      # work with str, not raw bytes
+                socket_connect_timeout=1,   # fail fast on connection refused
+                socket_timeout=1,           # don't block a request > 1s
+            )
+        else:
+            _client = redis.Redis(
+                host=settings.redis_host,
+                port=settings.redis_port,
+                db=0,
+                password=settings.redis_password,
+                ssl=settings.redis_ssl,
+                decode_responses=True,      # work with str, not raw bytes
+                socket_connect_timeout=1,   # fail fast on connection refused
+                socket_timeout=1,           # don't block a request > 1s
+            )
     return _client
 
 
@@ -106,14 +118,19 @@ def set_cached_url(
     url_id: int,
     long_url: str,
     ttl_seconds: int,
+    expires_at: Optional[datetime] = None,
 ) -> None:
     """
     Cache a short_code → {id, url} mapping with an explicit TTL.
 
     Uses SETEX (atomic SET + EXPIRE) — not two separate commands — to avoid
     the race window where the key could exist without a TTL.
+    When expires_at is provided, stores it alongside the URL for HIT checks.
     """
-    payload = json.dumps({"id": url_id, "url": long_url})
+    data: dict = {"id": url_id, "url": long_url}
+    if expires_at is not None:
+        data["expires_at"] = expires_at.isoformat()
+    payload = json.dumps(data)
     try:
         get_client().setex(f"{_URL_PREFIX}{short_code}", ttl_seconds, payload)
     except redis.RedisError as exc:
